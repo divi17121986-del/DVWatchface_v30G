@@ -1,0 +1,91 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # --- Предварительная распаковка ZIP-архива проекта ---
+      - name: Unpack DVWatchface zip
+        run: |
+          set -e
+          ZIP_FILE="DVWatchface_v30-1.zip"
+
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "ERROR: $ZIP_FILE not found in repository root"
+            exit 1
+          fi
+
+          mkdir -p _unpacked
+          unzip -o "$ZIP_FILE" -d _unpacked
+
+          if [ -d "_unpacked/DVWatchface" ]; then
+            cp -rn _unpacked/DVWatchface/. .
+          else
+            cp -rn _unpacked/. .
+          fi
+
+          rm -rf _unpacked
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Build release APK
+        run: gradle --no-daemon assembleRelease assembleDebug
+
+      # --- Предварительная распаковка APK и извлечение classes.dex ---
+      - name: Extract classes.dex from release APK
+        run: |
+          set -e
+          mkdir -p extracted
+
+          # Берём первый (обычно единственный) release-APK
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -n1)
+          echo "Unpacking: $APK"
+
+          # Распаковываем APK (это обычный zip)
+          unzip -o "$APK" -d extracted/apk_contents
+
+          # Кладём classes.dex в удобное место
+          if [ -f extracted/apk_contents/classes.dex ]; then
+            cp extracted/apk_contents/classes.dex extracted/classes.dex
+            echo "classes.dex extracted successfully"
+            ls -lh extracted/classes.dex
+          else
+            echo "ERROR: classes.dex not found inside APK"
+            find extracted/apk_contents -name "*.dex" || true
+            exit 1
+          fi
+
+          # Дополнительно: сохраняем манифест и список файлов для отладки
+          if [ -f extracted/apk_contents/AndroidManifest.xml ]; then
+            cp extracted/apk_contents/AndroidManifest.xml extracted/ || true
+          fi
+          (cd extracted/apk_contents && find . -type f | sort) > extracted/apk_filelist.txt
+
+          echo "---- extracted/ contents ----"
+          ls -la extracted/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DV_OnePlus_Lite_hybrid
+          path: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/apk/debug/*.apk
+            extracted/classes.dex
+            extracted/apk_filelist.txt
+            
